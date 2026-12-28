@@ -99,6 +99,11 @@ def tampil_tgl(iso):
         return ""
 
 
+def satu_baris(s):
+    """Teks banyak baris -> satu baris (untuk ditampilkan di tabel)."""
+    return " | ".join(x.strip() for x in str(s or "").splitlines() if x.strip())
+
+
 def nama_aman(s):
     return re.sub(r'[\\/:*?"<>|]+', "-", str(s)).strip() or "dokumen"
 
@@ -530,22 +535,41 @@ def tabel(k, x, y, lebar_total, kolom, baris, bawah, ulang, pt=9):
         return yy + 6.6
 
     y = kepala(y)
+    tl = lh(pt)
     for row in baris:
         sel = [k.bungkus(str(v), w - 2 * pad, pt) for v, w in zip(row, lebar)]
-        rh = max(len(s) for s in sel) * lh(pt) + 2.6
-        if y + rh > bawah:
-            k.baru()
-            y = kepala(ulang(k))
-        cx = x
-        for ls, c, w in zip(sel, kolom, lebar):
-            ty = y + 1.4
-            tx = {"kiri": cx + pad, "kanan": cx + w - pad, "tengah": cx + w / 2}[c[2]]
-            for ln in ls:
-                k.teks(tx, ty, ln, pt, False, c[2])
-                ty += lh(pt)
-            cx += w
-        y += rh
-        k.garis(x, y, x + lebar_total, y, 0.15, "#b5b5b5")
+        n = max(len(sl) for sl in sel)
+        idx = 0
+        halaman_baru = False
+        while idx < n:
+            sisa = n - idx
+            muat = int((bawah - y - 2.6) / tl)
+            if muat >= sisa:
+                m = sisa                      # sisa teks muat seluruhnya di halaman ini
+            elif muat >= min(3, sisa):
+                m = muat                      # boleh dipotong di sini, lanjut di halaman berikutnya
+            elif halaman_baru:
+                m = max(1, muat)              # pengaman: halaman kosong pun tidak muat
+            else:
+                k.baru()
+                y = kepala(ulang(k))
+                halaman_baru = True
+                continue
+            cx = x
+            for ls, c, w in zip(sel, kolom, lebar):
+                ty = y + 1.4
+                tx = {"kiri": cx + pad, "kanan": cx + w - pad, "tengah": cx + w / 2}[c[2]]
+                for ln in ls[idx:idx + m]:
+                    k.teks(tx, ty, ln, pt, False, c[2])
+                    ty += tl
+                cx += w
+            y += m * tl + 2.6
+            k.garis(x, y, x + lebar_total, y, 0.15, "#b5b5b5")
+            idx += m
+            if idx < n:                       # masih ada sisa teks -> halaman baru
+                k.baru()
+                y = kepala(ulang(k))
+                halaman_baru = True
     return y
 
 
@@ -795,15 +819,14 @@ def render_label(d):
     if d["catatan"]:
         tambahan.append("Catatan: " + d["catatan"])
     sisa_baris = int((bawah - y) / lh(8.5)) - (len(tambahan) + 1 if tambahan else 0)
-    for i, (n, q, _ket) in enumerate(d["items"]):
-        if sisa_baris <= 0:
-            break
-        if i == sisa_baris - 1 and len(d["items"]) > sisa_baris:
-            k.teks(M + 1, y, f"... dan {len(d['items']) - i} item lain", 8.5)
-            y += lh(8.5)
-            break
-        teks = k.bungkus(f"{q:g}x {n}", R - M - 2, 8.5)[0]
-        k.teks(M + 1, y, teks, 8.5)
+    semua = []
+    for n, q, _ket in d["items"]:
+        semua += k.bungkus(f"{q:g}x {n}", R - M - 2, 8.5)
+    kapasitas = max(1, sisa_baris)
+    if len(semua) > kapasitas:
+        semua = semua[:kapasitas - 1] + ["... (selengkapnya di surat jalan)"]
+    for ln in semua:
+        k.teks(M + 1, y, ln, 8.5)
         y += lh(8.5)
     y += 1
     for t in tambahan:
@@ -818,7 +841,7 @@ def render_nota(d, w=80):
     R = W - M
     CX = W / 2
     sk = 1.0 if w >= 70 else 0.88      # huruf sedikit lebih kecil di kertas 58 mm
-    k = Kertas(W, 1500, 203)
+    k = Kertas(W, 3000, 203)
     u = d["usaha"]
     jual = d["jenis"] == "JUAL"
     pihak = d["penerima"] if jual else d["pengirim"]
@@ -960,7 +983,8 @@ def muncul(win):
 class FormDialog(ctk.CTkToplevel):
     """Dialog form generik. on_save(values) -> False agar dialog tetap terbuka."""
 
-    def __init__(self, master, judul, fields, on_save, values=None, tombol_simpan="Simpan"):
+    def __init__(self, master, judul, fields, on_save, values=None, tombol_simpan="Simpan",
+                 lebar=330):
         super().__init__(master)
         self.title(judul)
         self.on_save = on_save
@@ -972,13 +996,14 @@ class FormDialog(ctk.CTkToplevel):
             ctk.CTkLabel(self, text=label, anchor="w").grid(
                 row=i, column=0, padx=(16, 8), pady=5, sticky="nw")
             if kind == "combo":
-                w = ctk.CTkComboBox(self, values=opt, width=330)
+                w = ctk.CTkComboBox(self, values=opt, width=lebar)
                 w.set(str(values.get(key, opt[0] if opt else "")))
             elif kind == "text":
-                w = ctk.CTkTextbox(self, width=330, height=72, border_width=1)
+                w = ctk.CTkTextbox(self, width=lebar, height=opt if isinstance(opt, int) else 72,
+                                   border_width=1, wrap="word")
                 w.insert("1.0", str(values.get(key, "")))
             else:
-                w = ctk.CTkEntry(self, width=330)
+                w = ctk.CTkEntry(self, width=lebar)
                 w.insert(0, str(values.get(key, "")))
             w.grid(row=i, column=1, padx=(0, 16), pady=5, sticky="w")
             self.widgets[key] = w
@@ -2031,8 +2056,12 @@ class FakturEditor(ctk.CTkToplevel):
             ("no", "No", 40, "center"), ("nama", "Deskripsi", 400, "w"),
             ("qty", "Qty", 70, "e"), ("harga", "Harga", 130, "e"),
             ("sub", "Jumlah", 140, "e")], tinggi=6)
-        fr.pack(fill="x", padx=10, pady=(2, 8))
+        fr.pack(fill="x", padx=10, pady=(2, 2))
         self.tv.bind("<Double-1>", lambda e: self.edit_item())
+        self.tv.bind("<<TreeviewSelect>>", self.tampil_detail)
+        self.lbl_detail = ctk.CTkLabel(s4, text="", anchor="w", justify="left",
+                                       wraplength=860, text_color="gray30")
+        self.lbl_detail.pack(fill="x", padx=12, pady=(0, 8))
 
         # --- total & pembayaran
         s5 = ctk.CTkFrame(body)
@@ -2132,8 +2161,9 @@ class FakturEditor(ctk.CTkToplevel):
         kosongkan(self.tv)
         for i, it in enumerate(self.items):
             self.tv.insert("", "end", iid=str(i), values=(
-                i + 1, it["nama"], f"{it['qty']:g}", rp(it["harga"]),
+                i + 1, satu_baris(it["nama"]), f"{it['qty']:g}", rp(it["harga"]),
                 rp(it["qty"] * it["harga"])))
+        self.lbl_detail.configure(text="")
         self.hitung()
 
     def _dialog_item(self, idx):
@@ -2156,8 +2186,11 @@ class FakturEditor(ctk.CTkToplevel):
             else:
                 self.items[idx] = it
             self.muat_items()
-        FormDialog(self, "Item", [F("nama", "Deskripsi Barang / Jasa"), F("qty", "Qty"),
-                                  F("harga", "Harga Satuan (Rp)")], simpan, nilai)
+        FormDialog(self, "Item Faktur",
+                   [F("nama", "Deskripsi Barang / Jasa\n(boleh panjang, bisa\nbeberapa baris)",
+                      "text", 200),
+                    F("qty", "Qty"), F("harga", "Harga Satuan (Rp)")],
+                   simpan, nilai, lebar=560)
 
     def tambah_item(self):
         self._dialog_item(None)
@@ -2166,6 +2199,12 @@ class FakturEditor(ctk.CTkToplevel):
         idx = terpilih(self.tv)
         if idx is not None:
             self._dialog_item(idx)
+
+    def tampil_detail(self, _e=None):
+        """Tampilkan teks lengkap item yang dipilih di bawah tabel."""
+        idx = terpilih(self.tv, pesan=False)
+        ada = idx is not None and idx < len(self.items)
+        self.lbl_detail.configure(text=self.items[idx]["nama"] if ada else "")
 
     def hapus_item(self):
         idx = terpilih(self.tv)
@@ -2413,8 +2452,12 @@ class SJEditor(ctk.CTkToplevel):
         fr, self.tv = buat_tabel(s4, [
             ("no", "No", 40, "center"), ("nama", "Nama Barang", 430, "w"),
             ("qty", "Qty", 70, "e"), ("ket", "Keterangan", 280, "w")], tinggi=7)
-        fr.pack(fill="x", padx=10, pady=(2, 8))
+        fr.pack(fill="x", padx=10, pady=(2, 2))
         self.tv.bind("<Double-1>", lambda e: self.edit_item())
+        self.tv.bind("<<TreeviewSelect>>", self.tampil_detail)
+        self.lbl_detail = ctk.CTkLabel(s4, text="", anchor="w", justify="left",
+                                       wraplength=860, text_color="gray30")
+        self.lbl_detail.pack(fill="x", padx=12, pady=(0, 8))
 
         bawah = ctk.CTkFrame(self, fg_color="transparent")
         bawah.pack(pady=8)
@@ -2459,7 +2502,8 @@ class SJEditor(ctk.CTkToplevel):
         kosongkan(self.tv)
         for i, it in enumerate(self.items):
             self.tv.insert("", "end", iid=str(i), values=(
-                i + 1, it["nama"], f"{it['qty']:g}", it["ket"]))
+                i + 1, satu_baris(it["nama"]), f"{it['qty']:g}", it["ket"]))
+        self.lbl_detail.configure(text="")
 
     def _dialog_item(self, idx):
         nilai = {"qty": "1"}
@@ -2481,8 +2525,9 @@ class SJEditor(ctk.CTkToplevel):
             else:
                 self.items[idx] = it
             self.muat_items()
-        FormDialog(self, "Item Paket", [F("nama", "Nama Barang"), F("qty", "Qty"),
-                                        F("ket", "Keterangan")], simpan, nilai)
+        FormDialog(self, "Item Paket",
+                   [F("nama", "Nama Barang\n(boleh panjang, bisa\nbeberapa baris)", "text", 140),
+                    F("qty", "Qty"), F("ket", "Keterangan")], simpan, nilai, lebar=520)
 
     def tambah_item(self):
         self._dialog_item(None)
@@ -2491,6 +2536,12 @@ class SJEditor(ctk.CTkToplevel):
         idx = terpilih(self.tv)
         if idx is not None:
             self._dialog_item(idx)
+
+    def tampil_detail(self, _e=None):
+        """Tampilkan teks lengkap item yang dipilih di bawah tabel."""
+        idx = terpilih(self.tv, pesan=False)
+        ada = idx is not None and idx < len(self.items)
+        self.lbl_detail.configure(text=self.items[idx]["nama"] if ada else "")
 
     def hapus_item(self):
         idx = terpilih(self.tv)
@@ -2761,7 +2812,7 @@ class PageFaktur(ctk.CTkFrame):
             tag = (tag_map[r["st_bayar"]],) if r["st_bayar"] in tag_map else ()
             self.tv.insert("", "end", iid=str(r["id"]), tags=tag, values=(
                 r["nomor"], JENIS_NAMA[r["jenis"]], tampil_tgl(r["tgl_efektif"]), r["nama"],
-                r["deskripsi"] or r["ringkas"] or "", r["status_servis"], r["st_bayar"],
+                satu_baris(r["deskripsi"] or r["ringkas"] or ""), r["status_servis"], r["st_bayar"],
                 tampil_tgl(r["jatuh_tempo"]), rp(r["total"]), rp(max(r["sisa"], 0))))
 
         aktif = [r for r in tampil if r["st_bayar"] != "Batal"]
